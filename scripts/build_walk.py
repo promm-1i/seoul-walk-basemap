@@ -2,7 +2,7 @@
 # python -X utf8 build_walk.py <조각 폴더(13/x/y.bwt)> <osm.pkl> <나올 폴더>
 #
 # names.bin(zlib): 'WNM1', 이름 수, (글자 바이트 수, UTF-8)…, 조각 수, (x, y, 줄 수, (이름 번호 0=없음, 표시)…)…  수는 모두 varint
-# 표시: 1 차 연결로(*_link)  2 건널목  4 옆 큰길에서 빌린 이름  8 한쪽 통행 찻길  16 땅속·건물 안
+# 표시: 1 차 연결로(*_link)  2 건널목  4 옆 큰길에서 빌린 이름  8 한쪽 통행 찻길  16 땅속·건물 안  32 다리 위  64 보도가 확인되지 않은 찻길 터널(걷지 않는다)
 import collections, math, os, pickle, re, shutil, struct, sys, zlib
 import numpy as np, shapely
 SRC, PKL, OUT = sys.argv[1:4]
@@ -40,19 +40,31 @@ for t, r in W:
     for a, b in zip(c, c[1:]):
         if a and b: seg.setdefault((a, b), []).append(t)
 
+kx, ky = 111320 * math.cos(math.radians(37.55)), 111320
+# 큰길의 터널·지하차도는 보도가 적혀 있지 않으면 걷지 않는다. 골목과 이면도로는 60m 까지는 철길 밑 굴다리로 보아 걷는다
+BIG = re.compile('(primary|secondary|tertiary)'); SMALL = {'residential', 'unclassified', 'living_street', 'road', 'service'}
+def shut(t, r):
+    h = t.get('highway', '')
+    if t.get('tunnel') in (None, 'no', 'building_passage') or not (BIG.match(h) or h in SMALL): return False
+    if t.get('foot') in ('yes', 'designated', 'permissive') or any(t.get(k) in ('yes', 'both', 'left', 'right', 'separate') for k in ('sidewalk', 'sidewalk:both', 'sidewalk:left', 'sidewalk:right')): return False
+    if BIG.match(h): return True
+    q = np.searchsorted(IDS, r); q[q == len(IDS)] = 0; p = E7[q[IDS[q] == r]] * 1e-7 * [kx, ky]
+    return len(p) > 1 and float(np.hypot(*np.diff(p, axis=0).T).sum()) > 60
 ROAD = re.compile('primary|secondary|tertiary|residential|unclassified|living_street|trunk|road')
 def flags(t):
     f = 1 if t['highway'].endswith('_link') else 0
     if t.get('footway') == 'crossing' or t['highway'] == 'crossing' or t.get('path') == 'crossing' or t.get('cycleway') == 'crossing': f |= 2
     if t.get('oneway') in ('yes', '1', '-1') and ROAD.match(t['highway']): f |= 8
+    if id(t) in SHUT: f |= 64
     if t.get('indoor') in ('yes', 'corridor') or t.get('tunnel') not in (None, 'no') or str(t.get('layer', '0')).startswith('-'): f |= 16
+    if t.get('bridge') not in (None, 'no'): f |= 32
     return f
+SHUT = {id(t) for t, r in W if shut(t, r)}
 def label(t):
     n = (t.get('name:ko') or t.get('name') or '').strip()
     return n if re.search('[가-힣]', n) else ''
 
 # 이름 없는 보도·골목에 빌려줄 이름: 20m 안에서 나란히(20도) 가는 이름 있는 찻길
-kx, ky = 111320 * math.cos(math.radians(37.55)), 111320
 G, GN, GA = [], [], []
 tiles = {}; st = collections.Counter()
 for x in X:
@@ -64,7 +76,7 @@ for x in X:
                 A, B = pt[a], pt[b]
                 for t in seg.get((A, B)) or seg.get((B, A)) or []: c[id(t)] += 1; T[id(t)] = t
             if not c: st['원본에서 못 찾은 줄'] += 1; out.append(['', 0, ns, k]); continue
-            t = T[c.most_common(1)[0][0]]; n = label(t); out.append([n, flags(t), ns, k])
+            t = T[c.most_common(1)[0][0]]; n = label(t); st['막은 터널'] += id(t) in SHUT; st['다리'] += t.get('bridge') not in (None, 'no'); out.append([n, flags(t), ns, k])
             if n and ROAD.match(t['highway']):
                 p = np.array([(pt[i][1] * 1e-7 * kx, pt[i][0] * 1e-7 * ky) for i in ns])
                 for a, b in zip(p, p[1:]): G.append(shapely.LineString([a, b])); GN.append(n); GA.append(math.atan2(*(b - a)[::-1]) % math.pi)
