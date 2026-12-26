@@ -1,0 +1,5 @@
+work/
+overture_dl/
+seoul.pmtiles
+*.osm.pbf
+__pycache__/
