@@ -7,7 +7,7 @@ Offline vector basemap and walking network of Seoul, made from OpenStreetMap. Fr
 | 파일 | 내용 | 크기 |
 |---|---|---|
 | `seoul.pmtiles` | 바탕 지도. 벡터 조각(MVT), 확대 8~14, 서울 경계에서 2km 밖까지 | 15.0MB |
-| `seoul-walk.zip` | 걷는 길 조각 99개(확대 13)와 길 이름 `names.bin` | 5.4MB |
+| `seoul-walk.zip` | 걷는 길 조각 99개(확대 13), 길 이름 `names.bin`, 걸어서 건너지 못하는 것 `.wall` 99개 | 7.6MB |
 
 ## 출처와 사용 조건
 
@@ -43,6 +43,8 @@ Offline vector basemap and walking network of Seoul, made from OpenStreetMap. Fr
 
 `names.bin`은 조각마다 줄 순서대로 길 이름 번호와 표시를 적은 파일입니다. 꼴은 [`scripts/build_walk.py`](scripts/build_walk.py) 맨 위에 있습니다.
 
+`{x}_{y}.wall`은 담, 철길, 물, 큰 찻길, 건물처럼 걸어서 건너지 못하는 것입니다. 꼴은 [`scripts/build_walls.py`](scripts/build_walls.py) 맨 위에 있습니다.
+
 ## 만드는 방법
 
 Python 3.11, numpy, shapely 2. 메모리는 4GB쯤 씁니다.
@@ -55,6 +57,11 @@ python ovget.py go                        # 건물 조각 내려받기
 python layers.py                          # 층 나누기
 python tiles.py                           # seoul.pmtiles
 python build_walk.py <조각 폴더> work/osm.pkl walk   # 걷는 길에 이름 붙이기
+python build_walls.py work/osm.pkl walk toilets.tsv    # 건너지 못하는 것
 ```
+
+`toilets.tsv`는 길을 잴 도착점 목록입니다. 탭으로 나눈 다섯째 칸이 경도, 여섯째 칸이 위도, 일곱째 칸이 종류(`metro`는 지하철역)입니다.
+
+`seoul.pmtiles`는 위 차례로 만든 뒤 이름표에서 가게나 장소의 이름이 아닌 글을 뺀 것입니다.
 
 `names.json`은 역·동의 네 언어 이름과 길·공원 이름의 로마자(국어의 로마자 표기법)입니다.

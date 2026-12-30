@@ -2,7 +2,7 @@
 # python -X utf8 build_walk.py <조각 폴더(13/x/y.bwt)> <osm.pkl> <나올 폴더>
 #
 # names.bin(zlib): 'WNM1', 이름 수, (글자 바이트 수, UTF-8)…, 조각 수, (x, y, 줄 수, (이름 번호 0=없음, 표시)…)…  수는 모두 varint
-# 표시: 1 차 연결로(*_link)  2 건널목  4 옆 큰길에서 빌린 이름  8 한쪽 통행 찻길  16 땅속·건물 안  32 다리 위  64 보도가 확인되지 않은 찻길 터널(걷지 않는다)
+# 표시: 1 차 연결로(*_link)  2 건널목  4 옆 큰길에서 빌린 이름  8 한쪽 통행 찻길  16 땅속·건물 안  32 다리 위  64 보도가 확인되지 않은 찻길 터널(걷지 않는다)  128 물가 산책로(둑 아래라 옆 길과 바로 이어지지 않는다)
 import collections, math, os, pickle, re, shutil, struct, sys, zlib
 import numpy as np, shapely
 SRC, PKL, OUT = sys.argv[1:4]
@@ -10,7 +10,7 @@ X, Y = range(6980, 6991), range(3168, 3177)      # 서울을 덮는 확대 13 �
 
 def tile_lon(x): return x / 8192 * 360 - 180
 def tile_lat(y): return math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * y / 8192))))
-def rnd(v): return math.floor(v + .5)
+def rnd(v): return math.floor(v + .5)            # 코틀린 roundToInt 와 같음
 
 def decode(b):
     b = zlib.decompress(b); assert b[:4] == b'BWT1'; z, x, y = struct.unpack('<iii', b[4:16]); p = 16
@@ -32,7 +32,7 @@ def decode(b):
     assert p == len(b); return pt, L
 
 D = pickle.load(open(PKL, 'rb')); IDS = D['ids']; E7 = np.floor(D['xy'] * 1e7 + .5).astype(np.int64)
-W = [(t, r) for t, r in D['w'].values() if 'highway' in t]; del D
+W = [(t, r) for t, r in D['w'].values() if 'highway' in t]
 seg = {}
 for t, r in W:
     q = np.searchsorted(IDS, r); q[q == len(IDS)] = 0; ok = IDS[q] == r
@@ -56,10 +56,34 @@ def flags(t):
     if t.get('footway') == 'crossing' or t['highway'] == 'crossing' or t.get('path') == 'crossing' or t.get('cycleway') == 'crossing': f |= 2
     if t.get('oneway') in ('yes', '1', '-1') and ROAD.match(t['highway']): f |= 8
     if id(t) in SHUT: f |= 64
+    if id(t) in LOW: f |= 128
     if t.get('indoor') in ('yes', 'corridor') or t.get('tunnel') not in (None, 'no') or str(t.get('layer', '0')).startswith('-'): f |= 16
     if t.get('bridge') not in (None, 'no'): f |= 32
     return f
 SHUT = {id(t) for t, r in W if shut(t, r)}
+
+# 물가 산책로: 이름 있는 하천에서 30m 안, 다리나 찻길 밑을 지나거나 땅보다 낮다고 적힌 길은 90m 안. 이름 없는 것은 공원 안의 평평한 물길이나 골짜기가 많아 뺀다
+yes = lambda v: v not in (None, 'no')
+def line(r):
+    q = np.searchsorted(IDS, r); q[q == len(IDS)] = 0; p = E7[q[IDS[q] == r]] * 1e-7 * [kx, ky]
+    return shapely.LineString(p) if len(p) > 1 else shapely.LineString()
+flow = [line(r) for t, r in D['w'].values() if t.get('waterway') in ('river', 'stream', 'canal') and t.get('name') and not yes(t.get('tunnel'))]
+wet = lambda t: t.get('natural') == 'water' or t.get('waterway') == 'riverbank'
+pond = [line(r) for t, r in D['w'].values() if wet(t)]
+for t, ms in D['rel'].values():
+    if wet(t): pond += [line(D['w'][m[0]][1]) for m in ms if m[2] == 1 and m[0] in D['w']]
+pond = shapely.get_parts(shapely.polygonize([g for g in pond if not g.is_empty]))
+water = shapely.STRtree(flow + list(pond[np.unique(shapely.STRtree(flow).query(pond, 'intersects')[0])]))      # 하천이 지나는 물만. 연못가는 빼고
+BR = [(line(r), set(r.tolist())) for t, r in W if yes(t.get('bridge')) and t['highway'] not in ('steps', 'proposed', 'construction')]
+over = shapely.STRtree([g for g, _ in BR])
+def low(t, r):
+    if t['highway'] not in ('footway', 'path', 'cycleway', 'pedestrian') or yes(t.get('bridge')) or 'crossing' in (t.get('footway'), t.get('path'), t.get('cycleway')) or t.get('footway') == 'sidewalk': return False
+    g = line(r)
+    if g.is_empty: return False
+    under = yes(t.get('tunnel')) or str(t.get('layer', '0')).startswith('-') or any(g.crosses(BR[i][0]) and not BR[i][1] & set(r.tolist()) for i in over.query(g, 'intersects'))
+    p = shapely.line_interpolate_point(g, [.1, .3, .5, .7, .9], normalized=True)
+    return len(set(water.query(p, 'dwithin', 90 if under else 30)[0].tolist())) > (1 if under else 2)      # 길을 다섯 자리에서 본다
+LOW = {id(t) for t, r in W if low(t, r)}
 def label(t):
     n = (t.get('name:ko') or t.get('name') or '').strip()
     return n if re.search('[가-힣]', n) else ''
@@ -76,7 +100,7 @@ for x in X:
                 A, B = pt[a], pt[b]
                 for t in seg.get((A, B)) or seg.get((B, A)) or []: c[id(t)] += 1; T[id(t)] = t
             if not c: st['원본에서 못 찾은 줄'] += 1; out.append(['', 0, ns, k]); continue
-            t = T[c.most_common(1)[0][0]]; n = label(t); st['막은 터널'] += id(t) in SHUT; st['다리'] += t.get('bridge') not in (None, 'no'); out.append([n, flags(t), ns, k])
+            t = T[c.most_common(1)[0][0]]; n = label(t); st['막은 터널'] += id(t) in SHUT; st['물가 산책로'] += id(t) in LOW; st['다리'] += t.get('bridge') not in (None, 'no'); out.append([n, flags(t), ns, k])
             if n and ROAD.match(t['highway']):
                 p = np.array([(pt[i][1] * 1e-7 * kx, pt[i][0] * 1e-7 * ky) for i in ns])
                 for a, b in zip(p, p[1:]): G.append(shapely.LineString([a, b])); GN.append(n); GA.append(math.atan2(*(b - a)[::-1]) % math.pi)
